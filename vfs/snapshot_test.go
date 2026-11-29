@@ -114,6 +114,48 @@ func TestVFSSnapshotSubdir(t *testing.T) {
 }
 
 // TestVFSSnapshotWrongRemote checks a snapshot for another remote is ignored
+// TestVFSSnapshotSaveDoesNotBlockRoot checks that saving the snapshot
+// while a directory is locked (being read from the remote) leaves the
+// root free for other lookups.
+func TestVFSSnapshotSaveDoesNotBlockRoot(t *testing.T) {
+	ctx := context.Background()
+	opt := vfscommon.Opt
+	opt.Snapshot = filepath.Join(t.TempDir(), "snapshot.json.gz")
+	opt.DirCacheTime = fs.Duration(time.Hour)
+	opt.PollInterval = 0
+	r, vfs := newTestVFSOpt(t, &opt)
+
+	file1 := r.WriteObject(ctx, "dir/file1", "file1 contents", t1)
+	r.CheckRemoteItems(t, file1)
+	vfs.refresh()
+
+	node, err := vfs.Stat("dir")
+	require.NoError(t, err)
+	dir := node.(*Dir)
+
+	// Hold the directory as a read from the remote would
+	dir.mu.Lock()
+	done := make(chan struct{})
+	go func() {
+		vfs.saveSnapshot()
+		close(done)
+	}()
+	time.Sleep(200 * time.Millisecond)
+
+	locked := vfs.root.mu.TryLock()
+	if locked {
+		vfs.root.mu.Unlock()
+	}
+	dir.mu.Unlock()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("snapshot save didn't finish")
+	}
+	assert.True(t, locked, "root was locked while the snapshot waited for a directory")
+	require.FileExists(t, opt.Snapshot)
+}
+
 func TestVFSSnapshotWrongRemote(t *testing.T) {
 	name := filepath.Join(t.TempDir(), "snapshot.json.gz")
 	out, err := os.Create(name)

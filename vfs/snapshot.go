@@ -434,48 +434,75 @@ func (vfs *VFS) writeSnapshot(name string) (dirs int, err error) {
 	vfs.cnMu.Lock()
 	state, stateTime := vfs.cnState, vfs.cnStateTime
 	vfs.cnMu.Unlock()
-	vfs.root.walk(func(d *Dir) {
-		if err != nil || d.read.IsZero() {
+	// Each directory is locked only while its items are copied, and
+	// no lock is held while the children are looked at or the listing
+	// is written. Holding the locks of the parents (as walk does) for
+	// the whole save would block every lookup from the root while the
+	// save waits for directories being read from the remote.
+	var visit func(d *Dir)
+	visit = func(d *Dir) {
+		if err != nil {
 			return
 		}
-		listing := snapshotListing{Dir: path.Join(prefix, d.path), Entries: make([]snapshotEntry, 0, len(d.items))}
-		if !d.unverified {
-			listing.State, listing.StateTime = state, stateTime
-		}
+		d.mu.RLock()
+		read := !d.read.IsZero()
+		unverified := d.unverified
+		dirPath := d.path
+		nodes := make([]Node, 0, len(d.items))
 		for _, node := range d.items {
-			switch x := node.(type) {
-			case *Dir:
-				listing.Entries = append(listing.Entries, snapshotEntry{
-					Name:    path.Base(x.path),
-					Dir:     true,
-					Size:    x.entrySize(),
-					ModTime: x.ModTime(),
-				})
-			case *File:
-				o := x.getObject()
-				if o == nil {
-					// still being written so not on the remote yet
-					continue
-				}
-				e := snapshotEntry{
-					Name:    path.Base(o.Remote()),
-					Size:    o.Size(),
-					ModTime: o.ModTime(vfs.ctx),
-				}
-				for _, ty := range hashTypes {
-					if h, hashErr := o.Hash(vfs.ctx, ty); hashErr == nil && h != "" {
-						if e.Hashes == nil {
-							e.Hashes = make(map[string]string, len(hashTypes))
-						}
-						e.Hashes[ty.String()] = h
-					}
-				}
-				listing.Entries = append(listing.Entries, e)
+			nodes = append(nodes, node)
+		}
+		d.mu.RUnlock()
+		var children []*Dir
+		for _, node := range nodes {
+			if x, ok := node.(*Dir); ok {
+				children = append(children, x)
 			}
 		}
-		err = enc.Encode(listing)
-		dirs++
-	})
+		if read {
+			listing := snapshotListing{Dir: path.Join(prefix, dirPath), Entries: make([]snapshotEntry, 0, len(nodes))}
+			if !unverified {
+				listing.State, listing.StateTime = state, stateTime
+			}
+			for _, node := range nodes {
+				switch x := node.(type) {
+				case *Dir:
+					listing.Entries = append(listing.Entries, snapshotEntry{
+						Name:    path.Base(x.path),
+						Dir:     true,
+						Size:    x.entrySize(),
+						ModTime: x.ModTime(),
+					})
+				case *File:
+					o := x.getObject()
+					if o == nil {
+						// still being written so not on the remote yet
+						continue
+					}
+					e := snapshotEntry{
+						Name:    path.Base(o.Remote()),
+						Size:    o.Size(),
+						ModTime: o.ModTime(vfs.ctx),
+					}
+					for _, ty := range hashTypes {
+						if h, hashErr := o.Hash(vfs.ctx, ty); hashErr == nil && h != "" {
+							if e.Hashes == nil {
+								e.Hashes = make(map[string]string, len(hashTypes))
+							}
+							e.Hashes[ty.String()] = h
+						}
+					}
+					listing.Entries = append(listing.Entries, e)
+				}
+			}
+			err = enc.Encode(listing)
+			dirs++
+		}
+		for _, child := range children {
+			visit(child)
+		}
+	}
+	visit(vfs.root)
 	if err != nil {
 		return 0, err
 	}
