@@ -62,7 +62,11 @@ type Cache struct {
 	cleanerKicked bool             // some thread kicked the cleaner upon out of space
 	kickerMu      sync.Mutex       // mutex for cleanerKicked
 	kick          chan struct{}    // channel for kicking clear to start
+	pinnedUsed    int64            // size of the pinned files in the cache
 
+	pinFile string     // file the pins are saved in
+	pinMu   sync.Mutex // protects pins - may be taken with mu held but not the other way round
+	pins    []string   // sorted paths kept in the cache whatever its limits
 }
 
 // AddVirtualFn if registered by the WithAddVirtual method, can be
@@ -130,6 +134,11 @@ func New(ctx context.Context, fremote fs.Fs, opt *vfscommon.Options, avFn AddVir
 		hashOption: hashOption,
 		writeback:  writeback.New(ctx, opt),
 		avFn:       avFn,
+		pinFile:    pinFileName(parentOSPath, relativeDirOSPath),
+	}
+
+	if err = c.loadPins(); err != nil {
+		fs.Errorf(fremote, "vfs cache: %v", err)
 	}
 
 	// load in the cache and metadata off disk
@@ -168,6 +177,7 @@ func (c *Cache) Stats() (out rc.Params) {
 	out["files"] = len(c.item)
 	out["erroredFiles"] = len(c.errItems)
 	out["bytesUsed"] = c.used
+	out["bytesPinned"] = c.pinnedUsed
 	out["outOfSpace"] = c.outOfSpace
 
 	return out
@@ -432,6 +442,7 @@ func (c *Cache) Rename(name string, newName string, newObj fs.Object) (err error
 		delete(c.item, name)
 	}
 	c.mu.Unlock()
+	c.renamePins(name, newName)
 
 	fs.Infof(name, "vfs cache: renamed in cache to %q", newName)
 	return nil
@@ -475,6 +486,7 @@ func (c *Cache) DirRename(oldDirName string, newDirName string) (err error) {
 
 	// Old path should be empty now so remove it
 	c.purgeEmptyDirs(oldDirName[:len(oldDirName)-1], false)
+	c.renamePins(oldDirName, newDirName)
 
 	fs.Infof(oldDirName, "vfs cache: renamed dir in cache to %q", newDirName)
 	return err
@@ -508,10 +520,17 @@ func (c *Cache) SetModTime(name string, modTime time.Time) {
 func (c *Cache) CleanUp() error {
 	err1 := os.RemoveAll(c.root)
 	err2 := os.RemoveAll(c.metaRoot)
+	err3 := os.Remove(c.pinFile)
 	if err1 != nil {
 		return err1
 	}
-	return err2
+	if err2 != nil {
+		return err2
+	}
+	if err3 != nil && !os.IsNotExist(err3) {
+		return err3
+	}
+	return nil
 }
 
 // walk walks the cache calling the function
@@ -650,7 +669,7 @@ func (c *Cache) purgeClean() {
 
 	// Make a slice of clean cache files
 	for _, item := range c.item {
-		if !item.IsDirty() {
+		if !item.IsDirty() && !c.IsPinned(item.name) {
 			items = append(items, item)
 		}
 	}
@@ -690,6 +709,9 @@ func (c *Cache) purgeOld(maxAge time.Duration) {
 	defer c.mu.Unlock()
 	// cutoff := time.Now().Add(-maxAge)
 	for _, item := range c.item {
+		if c.IsPinned(item.name) {
+			continue
+		}
 		c.removeNotInUse(item, maxAge, false)
 	}
 	if c.quotasOK() {
@@ -716,11 +738,16 @@ func (c *Cache) updateUsed() (used int64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	newUsed := int64(0)
+	newUsed, pinnedUsed := int64(0), int64(0)
 	for _, item := range c.item {
-		newUsed += item.getDiskSize()
+		size := item.getDiskSize()
+		newUsed += size
+		if c.IsPinned(item.name) {
+			pinnedUsed += size
+		}
 	}
 	c.used = newUsed
+	c.pinnedUsed = pinnedUsed
 	return newUsed
 }
 
@@ -747,7 +774,8 @@ func (c *Cache) maxSizeQuotaOK() bool {
 	if c.opt.CacheMaxSize <= 0 {
 		return true
 	}
-	return c.used <= int64(c.opt.CacheMaxSize)
+	// Pinned files can't be removed so they don't count
+	return c.used-c.pinnedUsed <= int64(c.opt.CacheMaxSize)
 }
 
 // Check the available quotas for a disk is in limits.
@@ -778,7 +806,7 @@ func (c *Cache) purgeOverQuota() {
 
 	// Make a slice of unused files
 	for _, item := range c.item {
-		if !item.inUse() {
+		if !item.inUse() && !c.IsPinned(item.name) {
 			items = append(items, item)
 		}
 	}

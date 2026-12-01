@@ -190,13 +190,15 @@ type VFS struct {
 	usage       *fs.Usage
 	pollMu      sync.Mutex
 	pollChan    chan time.Duration
-	inUse       atomic.Int32 // count of number of opens
-	snapshotMu  sync.Mutex   // serialises writing the snapshot file
-	cnMu        sync.Mutex   // protects cnState and cnStateTime
-	cnState     string       // change notify position the directory cache is up to date with
-	cnStateTime int64        // when cnState was reached as unix nanoseconds
-	scanMu      sync.Mutex   // held while a scan is running
-	scanStats   scanStats    // progress of the last scan
+	inUse       atomic.Int32  // count of number of opens
+	snapshotMu  sync.Mutex    // serialises writing the snapshot file
+	cnMu        sync.Mutex    // protects cnState and cnStateTime
+	cnState     string        // change notify position the directory cache is up to date with
+	cnStateTime int64         // when cnState was reached as unix nanoseconds
+	scanMu      sync.Mutex    // held while a scan is running
+	scanStats   scanStats     // progress of the last scan
+	pinKick     chan struct{} // kicks the fetching of pinned files
+	pinState    pinState      // progress of fetching pinned files
 }
 
 // Keep track of active VFS keyed on fs.ConfigString(f)
@@ -219,9 +221,10 @@ func New(ctx context.Context, f fs.Fs, opt *vfscommon.Options) *VFS {
 	newCtx = filter.CopyConfig(newCtx, ctx)
 	ctx, cancel := context.WithCancel(newCtx)
 	vfs := &VFS{
-		f:      f,
-		ctx:    ctx,
-		cancel: cancel,
+		f:       f,
+		ctx:     ctx,
+		cancel:  cancel,
+		pinKick: make(chan struct{}, 1),
 	}
 	vfs.inUse.Store(1)
 
@@ -406,6 +409,9 @@ func (vfs *VFS) SetCacheMode(cacheMode vfscommon.CacheMode) {
 		vfs.Opt.CacheMode = cacheMode
 		vfs.cancelCache = cancel
 		vfs.cache = cache
+		if cacheMode >= vfscommon.CacheModeFull {
+			vfs.startPinner(ctx, cache)
+		}
 	}
 }
 

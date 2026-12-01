@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
+	"strings"
 	"sync"
 	"time"
 
@@ -81,7 +83,12 @@ type Info struct {
 	Rs          ranges.Ranges // which parts of the file are present
 	Fingerprint string        // fingerprint of remote object
 	Dirty       bool          // set if the backing file has been modified
+	Base        string        // Fingerprint when the file became dirty, baseNew if there was none or "" if unknown
 }
+
+// baseNew is the Info.Base of a file which wasn't on the remote when
+// it was changed
+const baseNew = "-"
 
 // Items are a slice of *Item ordered by ATime
 type Items []*Item
@@ -441,6 +448,10 @@ func (item *Item) _dirty() {
 	}
 	if !item.info.Dirty {
 		item.info.Dirty = true
+		item.info.Base = item.info.Fingerprint
+		if item.info.Base == "" {
+			item.info.Base = baseNew
+		}
 		err := item._save()
 		if err != nil {
 			fs.Errorf(item.name, "vfs cache: failed to save item info: %v", err)
@@ -649,6 +660,13 @@ func (item *Item) _store(ctx context.Context, storeFn StoreFn) (err error) {
 	}
 
 	// Object has disappeared if cacheObj == nil
+	if cacheObj != nil && item.c.opt.ConflictCopy {
+		var stored bool
+		stored, err = item._storeConflict(ctx, storeFn, cacheObj)
+		if err != nil || stored {
+			return err
+		}
+	}
 	if cacheObj != nil {
 		o, name := item.o, item.name
 		unlockMutexForCall(&item.mu, func() {
@@ -679,12 +697,102 @@ func (item *Item) _store(ctx context.Context, storeFn StoreFn) (err error) {
 
 	// Show item is clean and is eligible for cache removal
 	item.info.Dirty = false
+	item.info.Base = ""
 	err = item._save()
 	if err != nil {
 		fs.Errorf(item.name, "vfs cache: failed to write metadata file: %v", err)
 	}
 
 	return nil
+}
+
+// sameFingerprint returns true if fingerprints a and b, made by
+// fs.Fingerprint, agree on every part which both have.
+func sameFingerprint(a, b string) bool {
+	as, bs := strings.Split(a, ","), strings.Split(b, ",")
+	for i := 0; i < len(as) && i < len(bs); i++ {
+		if as[i] != "" && bs[i] != "" && as[i] != bs[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// conflictName returns the name to upload a conflicting copy of name
+// to, like "dir/file (conflito HOST 2006-01-02 15h04).ext"
+func conflictName(name string, t time.Time) string {
+	host, _ := os.Hostname()
+	if host == "" {
+		host = "rclone"
+	}
+	ext := path.Ext(name)
+	base := strings.TrimSuffix(name, ext)
+	if ext == name || strings.HasSuffix(base, "/") {
+		base, ext = name, ""
+	}
+	return fmt.Sprintf("%s (conflito %s %s)%s", base, host, t.Format("2006-01-02 15h04"), ext)
+}
+
+// _storeConflict checks whether the remote file has been changed by
+// someone else since the cached file was changed and if so uploads
+// the cached file under a conflictName, leaving the remote file alone.
+//
+// After a conflict the item holds the remote file and stored is true.
+//
+// Call with lock held
+func (item *Item) _storeConflict(ctx context.Context, storeFn StoreFn, cacheObj fs.Object) (stored bool, err error) {
+	base, name := item.info.Base, item.name
+	if base == "" {
+		return false, nil
+	}
+	var cur fs.Object
+	unlockMutexForCall(&item.mu, func() {
+		cur, err = item.c.fremote.NewObject(ctx, name)
+	})
+	if errors.Is(err, fs.ErrorObjectNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("vfs cache: failed to check remote file for conflicts: %w", err)
+	}
+	if base != baseNew && sameFingerprint(fs.Fingerprint(ctx, cur, item.c.opt.FastFingerprint), base) {
+		return false, nil
+	}
+	if item.opens != 0 || item.graceTimer != nil {
+		// The cache file can't be swapped for the remote one while open
+		return false, fmt.Errorf("vfs cache: %q changed on the remote while open here - will retry", name)
+	}
+	newName := conflictName(name, time.Now())
+	fs.Logf(name, "vfs cache: changed on the remote since changed here - uploading this copy as %q", newName)
+	var conflictObj fs.Object
+	unlockMutexForCall(&item.mu, func() {
+		conflictObj, err = operations.Copy(ctx, item.c.fremote, nil, newName, cacheObj)
+	})
+	if err != nil {
+		return false, fmt.Errorf("vfs cache: failed to upload conflicting copy: %w", err)
+	}
+	if item.c.avFn != nil {
+		unlockMutexForCall(&item.mu, func() {
+			if avErr := item.c.avFn(newName, conflictObj.Size(), false); avErr != nil {
+				fs.Debugf(newName, "vfs cache: failed to add to directory listing: %v", avErr)
+			}
+		})
+	}
+
+	// Drop the cached data so the remote file is read next time. This
+	// runs inside the writeback so mustn't use _remove which cancels it.
+	item.info.clean()
+	item._removeFile("conflicting copy uploaded")
+	item._removeMeta("conflicting copy uploaded")
+	item.o = cur
+	item.info.Fingerprint = fs.Fingerprint(ctx, cur, item.c.opt.FastFingerprint)
+	item.info.Size = cur.Size()
+	if storeFn != nil {
+		item.mu.Unlock()
+		storeFn(cur)
+		item.mu.Lock()
+	}
+	return true, nil
 }
 
 // Store stores the local cache file to the remote object, returning

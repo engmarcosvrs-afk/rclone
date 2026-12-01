@@ -146,6 +146,11 @@ var OptionsInfo = fs.Options{{
 	Help:    "Use the `rclone size` algorithm for Used size",
 	Groups:  "VFS",
 }, {
+	Name:    "vfs_conflict_copy",
+	Default: false,
+	Help:    "If a file changed on the remote since it was changed here, upload this copy alongside it with a conflict name",
+	Groups:  "VFS",
+}, {
 	Name:    "vfs_fast_fingerprint",
 	Default: false,
 	Help:    "Use fast (less accurate) fingerprints for change detection",
@@ -219,6 +224,7 @@ type Options struct {
 	ReadAhead          fs.SizeSuffix `config:"vfs_read_ahead"`       // bytes to read ahead in cache mode "full"
 	UsedIsSize         bool          `config:"vfs_used_is_size"`     // if true, use the `rclone size` algorithm for Used size
 	FastFingerprint    bool          `config:"vfs_fast_fingerprint"` // if set use fast fingerprints
+	ConflictCopy       bool          `config:"vfs_conflict_copy"`    // if set upload a conflicting copy instead of overwriting remote changes
 	DiskSpaceTotalSize fs.SizeSuffix `config:"vfs_disk_space_total_size"`
 	HandleCaching      fs.Duration   `config:"vfs_handle_caching"`     // time to keep handle alive after last close
 	MetadataExtension  string        `config:"vfs_metadata_extension"` // if set respond to files with this extension with metadata
