@@ -78,6 +78,17 @@ func relativeTo(prefix, dir string) (string, bool) {
 
 // forEachListing calls fn for each listing in the snapshot file for
 // the remote named remote.
+// snapshotRemote returns the remote name without the {hash} suffix
+// rclone adds when backend options are overridden (eg
+// --onedrive-delta). Those options don't change what is listed, so a
+// snapshot stays valid whichever of them a mount uses.
+func snapshotRemote(remote string) string {
+	if i := strings.LastIndexByte(remote, '{'); i > 0 && strings.HasSuffix(remote, "}") {
+		return remote[:i]
+	}
+	return remote
+}
+
 func forEachListing(name, remote string, fn func(*snapshotListing)) error {
 	in, err := os.Open(name)
 	if err != nil {
@@ -98,7 +109,7 @@ func forEachListing(name, remote string, fn func(*snapshotListing)) error {
 	if header.Version != snapshotVersion {
 		return fmt.Errorf("snapshot %q: unsupported version %d", name, header.Version)
 	}
-	if header.Remote != remote {
+	if snapshotRemote(header.Remote) != snapshotRemote(remote) {
 		return fmt.Errorf("snapshot %q is for remote %q not %q", name, header.Remote, remote)
 	}
 	for {
@@ -408,7 +419,7 @@ func (vfs *VFS) writeSnapshot(name string) (dirs int, err error) {
 	}()
 	gz := gzip.NewWriter(tmp)
 	enc := json.NewEncoder(gz)
-	remote := vfs.f.Name()
+	remote := snapshotRemote(vfs.f.Name())
 	prefix := snapshotPrefix(vfs.f)
 	if err = enc.Encode(snapshotHeader{Version: snapshotVersion, Remote: remote}); err != nil {
 		return 0, err

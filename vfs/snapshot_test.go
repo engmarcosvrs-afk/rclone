@@ -156,6 +156,24 @@ func TestVFSSnapshotSaveDoesNotBlockRoot(t *testing.T) {
 	require.FileExists(t, opt.Snapshot)
 }
 
+func TestVFSSnapshotRemoteSuffix(t *testing.T) {
+	assert.Equal(t, "remote", snapshotRemote("remote"))
+	assert.Equal(t, "remote", snapshotRemote("remote{HkZ8H}"))
+	assert.Equal(t, "{odd}", snapshotRemote("{odd}"))
+
+	// a snapshot saved with overridden backend options is read without them
+	name := filepath.Join(t.TempDir(), "snapshot.json.gz")
+	out, err := os.Create(name)
+	require.NoError(t, err)
+	gz := gzip.NewWriter(out)
+	require.NoError(t, json.NewEncoder(gz).Encode(snapshotHeader{Version: snapshotVersion, Remote: "remote{HkZ8H}"}))
+	require.NoError(t, gz.Close())
+	require.NoError(t, out.Close())
+	require.NoError(t, forEachListing(name, "remote", func(*snapshotListing) {}))
+	require.NoError(t, forEachListing(name, "remote{abcde}", func(*snapshotListing) {}))
+	assert.ErrorContains(t, forEachListing(name, "other", func(*snapshotListing) {}), "is for remote")
+}
+
 func TestVFSSnapshotWrongRemote(t *testing.T) {
 	name := filepath.Join(t.TempDir(), "snapshot.json.gz")
 	out, err := os.Create(name)
