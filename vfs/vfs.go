@@ -349,14 +349,7 @@ func (vfs *VFS) Stats() (out rc.Params) {
 	out["opt"] = vfs.Opt
 	out["inUse"] = vfs.inUse.Load()
 
-	var (
-		dirs  int
-		files int
-	)
-	vfs.root.walk(func(d *Dir) {
-		dirs++
-		files += len(d.items)
-	})
+	dirs, files := vfs.root.countCached()
 	inf := make(rc.Params)
 	out["metadataCache"] = inf
 	inf["dirs"] = dirs

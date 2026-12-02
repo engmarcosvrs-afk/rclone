@@ -4,6 +4,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -186,4 +187,43 @@ func TestVFSSnapshotWrongRemote(t *testing.T) {
 	r := fstest.NewRun(t)
 	_, _, err = readSnapshot(name, r.Fremote)
 	assert.ErrorContains(t, err, "is for remote")
+}
+
+func TestVFSStatsDoesNotBlock(t *testing.T) {
+	ctx := context.Background()
+	opt := vfscommon.Opt
+	opt.DirCacheTime = fs.Duration(time.Hour)
+	opt.PollInterval = 0
+	r, vfs := newTestVFSOpt(t, &opt)
+
+	file1 := r.WriteObject(ctx, "dir/file1", "file1 contents", t1)
+	r.CheckRemoteItems(t, file1)
+	_, err := vfs.Stat("dir/file1")
+	require.NoError(t, err)
+	node, err := vfs.Stat("dir")
+	require.NoError(t, err)
+	dir := node.(*Dir)
+
+	// Hold the directory as a read from the remote would
+	dir.mu.Lock()
+	var out map[string]any
+	done := make(chan struct{})
+	go func() {
+		out = vfs.Stats()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		dir.mu.Unlock()
+		t.Fatal("stats waited for a directory being read")
+	}
+	dir.mu.Unlock()
+	assert.NotNil(t, out["metadataCache"])
+
+	// With nothing being read everything is counted
+	out = vfs.Stats()
+	inf := out["metadataCache"]
+	require.NotNil(t, inf)
+	assert.Equal(t, "map[dirs:2 files:2]", fmt.Sprint(inf))
 }

@@ -326,6 +326,33 @@ func (d *Dir) walk(fun func(*Dir)) {
 	fun(d)
 }
 
+// countCached returns the number of directories and files in the
+// metadata cache under d.
+//
+// It doesn't wait for directories which are being read from the remote
+// (their contents aren't counted) and holds no lock while looking at
+// the children, so it never blocks lookups.
+func (d *Dir) countCached() (dirs, files int) {
+	dirs = 1
+	if !d.mu.TryRLock() {
+		return dirs, 0
+	}
+	files = len(d.items)
+	var children []*Dir
+	for _, node := range d.items {
+		if dir, ok := node.(*Dir); ok {
+			children = append(children, dir)
+		}
+	}
+	d.mu.RUnlock()
+	for _, child := range children {
+		childDirs, childFiles := child.countCached()
+		dirs += childDirs
+		files += childFiles
+	}
+	return dirs, files
+}
+
 // countActiveWriters returns the number of writers active in this
 // directory and any subdirectories.
 func (d *Dir) countActiveWriters() (writers int) {

@@ -27,7 +27,7 @@ jobs:
         run: go vet ./vfs/... ./fs/ ./backend/onedrive/...
 
       - name: Test snapshot and scan
-        run: go test -v -run 'TestVFSSnapshot|TestVFSScan|TestVFSPin' ./vfs/
+        run: go test -v -run 'TestVFSSnapshot|TestVFSScan|TestVFSPin|TestVFSStats' ./vfs/
 
       - name: Test pin and conflict copy
         run: go test -v -run 'Pin|Conflict|Fingerprint' ./vfs/vfscache/
