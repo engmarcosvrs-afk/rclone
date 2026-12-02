@@ -227,3 +227,38 @@ func TestVFSStatsDoesNotBlock(t *testing.T) {
 	require.NotNil(t, inf)
 	assert.Equal(t, "map[dirs:2 files:2]", fmt.Sprint(inf))
 }
+
+// TestVFSSnapshotInvalidatedRoot checks a root invalidated by a change
+// notification is still saved, to be verified, so the directories
+// below it load.
+func TestVFSSnapshotInvalidatedRoot(t *testing.T) {
+	ctx := context.Background()
+	opt := vfscommon.Opt
+	opt.Snapshot = filepath.Join(t.TempDir(), "snapshot.json.gz")
+	opt.DirCacheTime = fs.Duration(time.Hour)
+	opt.PollInterval = 0
+	r, vfs := newTestVFSOpt(t, &opt)
+
+	file1 := r.WriteObject(ctx, "dir/file1", "file1 contents", t1)
+	r.CheckRemoteItems(t, file1)
+	_, err := vfs.Stat("dir/file1")
+	require.NoError(t, err)
+
+	// As a change notification for the root does
+	vfs.root.mu.Lock()
+	vfs.root.read = time.Time{}
+	vfs.root.mu.Unlock()
+
+	_, err = vfs.writeSnapshot(opt.Snapshot)
+	require.NoError(t, err)
+
+	dt, listed, err := readSnapshot(opt.Snapshot, vfs.f)
+	require.NoError(t, err)
+	rootListing, ok := listed[""]
+	require.True(t, ok, "root missing from snapshot")
+	assert.Equal(t, "", rootListing.State, "invalidated root must be verified on load")
+	require.Len(t, dt[""], 1)
+	assert.Equal(t, "dir", dt[""][0].Remote())
+	require.Len(t, dt["dir"], 1)
+	assert.Equal(t, "dir/file1", dt["dir"][0].Remote())
+}

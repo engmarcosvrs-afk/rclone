@@ -470,9 +470,13 @@ func (vfs *VFS) writeSnapshot(name string) (dirs int, err error) {
 				children = append(children, x)
 			}
 		}
-		if read {
+		// A directory invalidated by a change notification keeps its
+		// items until it is read again. Save them to be verified on
+		// load: leaving it out would orphan everything below it, and
+		// the root is invalidated by any change on some remotes.
+		if read || len(nodes) > 0 {
 			listing := snapshotListing{Dir: path.Join(prefix, dirPath), Entries: make([]snapshotEntry, 0, len(nodes))}
-			if !unverified {
+			if read && !unverified {
 				listing.State, listing.StateTime = state, stateTime
 			}
 			for _, node := range nodes {
