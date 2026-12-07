@@ -275,6 +275,31 @@ func TestItemConflictCopyNewFile(t *testing.T) {
 	}
 }
 
+func TestItemConflictCopyOwnUpload(t *testing.T) {
+	r, c := newItemTestCache(t)
+	c.opt.ConflictCopy = true
+
+	// Upload a file from here
+	item, _ := c.get("doc")
+	require.NoError(t, item.Open(nil))
+	_, err := item.WriteAt([]byte("first save"), 0)
+	require.NoError(t, err)
+	require.NoError(t, item.Close(nil))
+	checkObject(t, r, "doc", "first save")
+
+	// Save it again as a new file, as Word does by renaming a new file
+	// over the old one, while the remote file is still the one from here
+	c.Remove("doc")
+	item, _ = c.get("doc")
+	require.NoError(t, item.Open(nil))
+	_, err = item.WriteAt([]byte("second save"), 0)
+	require.NoError(t, err)
+	require.NoError(t, item.Close(nil))
+
+	checkObject(t, r, "doc", "second save")
+	assert.Len(t, conflictFiles(t, r.Fremote, "", "doc"), 0)
+}
+
 func TestItemConflictCopyOff(t *testing.T) {
 	r, c := newItemTestCache(t)
 	contents, obj, item := newFile(t, r, c, "existing")
