@@ -67,6 +67,9 @@ type Cache struct {
 	pinFile string     // file the pins are saved in
 	pinMu   sync.Mutex // protects pins - may be taken with mu held but not the other way round
 	pins    []string   // sorted paths kept in the cache whatever its limits
+
+	uploadedMu sync.Mutex        // protects uploaded - may be taken with any other lock held
+	uploaded   map[string]string // fingerprint of the last upload to each path, for --vfs-conflict-copy
 }
 
 // AddVirtualFn if registered by the WithAddVirtual method, can be
@@ -135,6 +138,7 @@ func New(ctx context.Context, fremote fs.Fs, opt *vfscommon.Options, avFn AddVir
 		writeback:  writeback.New(ctx, opt),
 		avFn:       avFn,
 		pinFile:    pinFileName(parentOSPath, relativeDirOSPath),
+		uploaded:   make(map[string]string),
 	}
 
 	if err = c.loadPins(); err != nil {
@@ -446,6 +450,22 @@ func (c *Cache) Rename(name string, newName string, newObj fs.Object) (err error
 
 	fs.Infof(name, "vfs cache: renamed in cache to %q", newName)
 	return nil
+}
+
+// setUploaded records that fingerprint was uploaded to name.
+func (c *Cache) setUploaded(name, fingerprint string) {
+	c.uploadedMu.Lock()
+	c.uploaded[name] = fingerprint
+	c.uploadedMu.Unlock()
+}
+
+// wasUploaded returns true if the remote file name with fingerprint
+// is the last one this cache uploaded there.
+func (c *Cache) wasUploaded(name, fingerprint string) bool {
+	c.uploadedMu.Lock()
+	last, ok := c.uploaded[name]
+	c.uploadedMu.Unlock()
+	return ok && last != "" && sameFingerprint(fingerprint, last)
 }
 
 // DirExists checks to see if the directory exists in the cache or not.

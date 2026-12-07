@@ -681,6 +681,9 @@ func (item *Item) _store(ctx context.Context, storeFn StoreFn) (err error) {
 		}
 		item.o = o
 		item._updateFingerprint()
+		if item.c.opt.ConflictCopy {
+			item.c.setUploaded(name, fs.Fingerprint(ctx, o, item.c.opt.FastFingerprint))
+		}
 	}
 
 	// Write the object back to the VFS layer before we mark it as
@@ -755,7 +758,14 @@ func (item *Item) _storeConflict(ctx context.Context, storeFn StoreFn, cacheObj 
 	if err != nil {
 		return false, fmt.Errorf("vfs cache: failed to check remote file for conflicts: %w", err)
 	}
-	if base != baseNew && sameFingerprint(fs.Fingerprint(ctx, cur, item.c.opt.FastFingerprint), base) {
+	curFingerprint := fs.Fingerprint(ctx, cur, item.c.opt.FastFingerprint)
+	if base != baseNew && sameFingerprint(curFingerprint, base) {
+		return false, nil
+	}
+	// Programs like Word save by writing a new file and renaming it over
+	// the old one, so the remote file may be one this cache uploaded
+	// itself rather than a change made elsewhere.
+	if item.c.wasUploaded(name, curFingerprint) {
 		return false, nil
 	}
 	if item.opens != 0 || item.graceTimer != nil {
