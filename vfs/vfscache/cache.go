@@ -68,8 +68,8 @@ type Cache struct {
 	pinMu   sync.Mutex // protects pins - may be taken with mu held but not the other way round
 	pins    []string   // sorted paths kept in the cache whatever its limits
 
-	uploadedMu sync.Mutex        // protects uploaded - may be taken with any other lock held
-	uploaded   map[string]string // fingerprint of the last upload to each path, for --vfs-conflict-copy
+	knownMu sync.Mutex        // protects known - may be taken with any other lock held
+	known   map[string]string // fingerprint of the remote file each path was last known to have here, for --vfs-conflict-copy
 }
 
 // AddVirtualFn if registered by the WithAddVirtual method, can be
@@ -138,7 +138,7 @@ func New(ctx context.Context, fremote fs.Fs, opt *vfscommon.Options, avFn AddVir
 		writeback:  writeback.New(ctx, opt),
 		avFn:       avFn,
 		pinFile:    pinFileName(parentOSPath, relativeDirOSPath),
-		uploaded:   make(map[string]string),
+		known:      make(map[string]string),
 	}
 
 	if err = c.loadPins(); err != nil {
@@ -434,6 +434,21 @@ func rename(osOldPath, osNewPath string) error {
 // Rename the item in cache
 func (c *Cache) Rename(name string, newName string, newObj fs.Object) (err error) {
 	item, _ := c.get(name)
+	if c.opt.ConflictCopy {
+		// Programs like Word save by renaming the old file away and a
+		// new one over it, and the remote side of those renames may
+		// not have happened yet, so remember the remote versions known
+		// at both names.
+		if newObj == nil {
+			c.setKnown(name, item.getFingerprint())
+		}
+		c.mu.Lock()
+		old, ok := c.item[newName]
+		c.mu.Unlock()
+		if ok && old != item {
+			c.setKnown(newName, old.getFingerprint())
+		}
+	}
 	err = item.rename(name, newName, newObj)
 	if err != nil {
 		return err
@@ -452,20 +467,24 @@ func (c *Cache) Rename(name string, newName string, newObj fs.Object) (err error
 	return nil
 }
 
-// setUploaded records that fingerprint was uploaded to name.
-func (c *Cache) setUploaded(name, fingerprint string) {
-	c.uploadedMu.Lock()
-	c.uploaded[name] = fingerprint
-	c.uploadedMu.Unlock()
+// setKnown records that the remote file name was last known here
+// with fingerprint, either uploaded from here or read by an item.
+func (c *Cache) setKnown(name, fingerprint string) {
+	if fingerprint == "" {
+		return
+	}
+	c.knownMu.Lock()
+	c.known[name] = fingerprint
+	c.knownMu.Unlock()
 }
 
-// wasUploaded returns true if the remote file name with fingerprint
-// is the last one this cache uploaded there.
-func (c *Cache) wasUploaded(name, fingerprint string) bool {
-	c.uploadedMu.Lock()
-	last, ok := c.uploaded[name]
-	c.uploadedMu.Unlock()
-	return ok && last != "" && sameFingerprint(fingerprint, last)
+// isKnown returns true if the remote file name with fingerprint is
+// the version last known here, so isn't a change made elsewhere.
+func (c *Cache) isKnown(name, fingerprint string) bool {
+	c.knownMu.Lock()
+	last, ok := c.known[name]
+	c.knownMu.Unlock()
+	return ok && sameFingerprint(fingerprint, last)
 }
 
 // DirExists checks to see if the directory exists in the cache or not.

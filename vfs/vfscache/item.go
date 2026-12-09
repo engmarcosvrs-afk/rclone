@@ -404,6 +404,14 @@ func (item *Item) _getSize() (size int64, err error) {
 	return size, err
 }
 
+// getFingerprint returns the fingerprint of the remote file the item
+// was last known to have
+func (item *Item) getFingerprint() string {
+	item.mu.Lock()
+	defer item.mu.Unlock()
+	return item.info.Fingerprint
+}
+
 // GetName gets the vfs name of the item
 func (item *Item) GetName() (name string) {
 	item.mu.Lock()
@@ -682,7 +690,7 @@ func (item *Item) _store(ctx context.Context, storeFn StoreFn) (err error) {
 		item.o = o
 		item._updateFingerprint()
 		if item.c.opt.ConflictCopy {
-			item.c.setUploaded(name, fs.Fingerprint(ctx, o, item.c.opt.FastFingerprint))
+			item.c.setKnown(name, fs.Fingerprint(ctx, o, item.c.opt.FastFingerprint))
 		}
 	}
 
@@ -763,9 +771,9 @@ func (item *Item) _storeConflict(ctx context.Context, storeFn StoreFn, cacheObj 
 		return false, nil
 	}
 	// Programs like Word save by writing a new file and renaming it over
-	// the old one, so the remote file may be one this cache uploaded
-	// itself rather than a change made elsewhere.
-	if item.c.wasUploaded(name, curFingerprint) {
+	// the old one, so the remote file may be one known here, uploaded
+	// from here or replaced here, rather than a change made elsewhere.
+	if item.c.isKnown(name, curFingerprint) {
 		return false, nil
 	}
 	if item.opens != 0 || item.graceTimer != nil {
