@@ -300,6 +300,28 @@ func TestItemConflictCopyOwnUpload(t *testing.T) {
 	assert.Len(t, conflictFiles(t, r.Fremote, "", "doc"), 0)
 }
 
+func TestItemConflictCopyReplacedByRename(t *testing.T) {
+	r, c := newItemTestCache(t)
+	c.opt.ConflictCopy = true
+
+	// Open the file here so the cache knows the remote version
+	_, obj, item := newFile(t, r, c, "doc")
+	require.NoError(t, item.Open(obj))
+	require.NoError(t, item.Close(nil))
+
+	// Save a new version as Word does, by renaming a new file over the
+	// old one, while the remote file is still the version known here
+	newItem, _ := c.get("doc.tmp")
+	require.NoError(t, newItem.Open(nil))
+	_, err := newItem.WriteAt([]byte("new version"), 0)
+	require.NoError(t, err)
+	require.NoError(t, c.Rename("doc.tmp", "doc", nil))
+	require.NoError(t, newItem.Close(nil))
+
+	checkObject(t, r, "doc", "new version")
+	assert.Len(t, conflictFiles(t, r.Fremote, "", "doc"), 0)
+}
+
 func TestItemConflictCopyOff(t *testing.T) {
 	r, c := newItemTestCache(t)
 	contents, obj, item := newFile(t, r, c, "existing")
